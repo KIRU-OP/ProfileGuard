@@ -65,11 +65,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(
         "Admin commands:\n"
         "/status — status\n"
-        "/scan [@username|user_id] — inspect available profile fields\n"
-        "/allow [@username|user_id] — add to allowlist\n"
-        "/unallow [@username|user_id] — remove from allowlist\n"
-        "/strikes [@username|user_id] — view strikes\n"
-        "/resetstrikes [@username|user_id] — clear strikes\n"
+        "/scan [user_id] — inspect available profile fields\n"
+        "/allow [user_id] — add to allowlist\n"
+        "/unallow [user_id] — remove from allowlist\n"
+        "/strikes [user_id] — view strikes\n"
+        "/resetstrikes [user_id] — clear strikes\n"
         "You can also reply to a member with any target command.\n\n"
         "The bot removes clear promotional spam and applies a temporary mute. "
         "Normal greetings are allowed."
@@ -101,8 +101,6 @@ async def resolve_target(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         if raw.lstrip("-").isdigit():
             return await context.bot.get_chat(int(raw))
-        if raw.startswith("@"):
-            return await context.bot.get_chat(raw)
     except TelegramError:
         return None
     return None
@@ -114,7 +112,7 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     target = await resolve_target(update, context)
     if not target:
-        await message.reply_text("Use /scan as a reply, or /scan @username or /scan user_id.")
+        await message.reply_text("Use /scan as a reply, or /scan user_id.")
         return
     try:
         photos = await context.bot.get_user_profile_photos(target.id, limit=1)
@@ -136,7 +134,7 @@ async def allow_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     target = await resolve_target(update, context)
     if not target:
         await update.effective_message.reply_text(
-            "Use /allow as a reply, or /allow @username or /allow user_id."
+            "Use /allow as a reply, or /allow user_id."
         )
         return
     store.allow(update.effective_chat.id, target.id, update.effective_user.id)
@@ -149,7 +147,7 @@ async def unallow_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     target = await resolve_target(update, context)
     if not target:
         await update.effective_message.reply_text(
-            "Use /unallow as a reply, or /unallow @username or /unallow user_id."
+            "Use /unallow as a reply, or /unallow user_id."
         )
         return
     store.unallow(update.effective_chat.id, target.id)
@@ -162,7 +160,7 @@ async def strikes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     target = await resolve_target(update, context)
     if not target:
         await update.effective_message.reply_text(
-            "Use /strikes as a reply, or /strikes @username or /strikes user_id."
+            "Use /strikes as a reply, or /strikes user_id."
         )
         return
     count = store.strikes(update.effective_chat.id, target.id)
@@ -175,7 +173,7 @@ async def reset_strikes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     target = await resolve_target(update, context)
     if not target:
         await update.effective_message.reply_text(
-            "Use /resetstrikes as a reply, or /resetstrikes @username or /resetstrikes user_id."
+            "Use /resetstrikes as a reply, or /resetstrikes user_id."
         )
         return
     store.reset_strikes(update.effective_chat.id, target.id)
