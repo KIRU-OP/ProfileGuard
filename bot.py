@@ -63,14 +63,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
-        "Admin commands:\\n"
-        "/status — status\\n"
-        "/scan [@username|user_id] — inspect available profile fields\\n"
-        "/allow [@username|user_id] — add to allowlist\\n"
-        "/unallow [@username|user_id] — remove from allowlist\\n"
-        "/strikes [@username|user_id] — view strikes\\n"
-        "/resetstrikes [@username|user_id] — clear strikes\\n"
-        "You can also reply to a member with any target command.\\n\\n"
+        "Admin commands:\n"
+        "/status — status\n"
+        "/scan [@username|user_id] — inspect available profile fields\n"
+        "/allow [@username|user_id] — add to allowlist\n"
+        "/unallow [@username|user_id] — remove from allowlist\n"
+        "/strikes [@username|user_id] — view strikes\n"
+        "/resetstrikes [@username|user_id] — clear strikes\n"
+        "You can also reply to a member with any target command.\n\n"
         "The bot removes clear promotional spam and applies a temporary mute. "
         "Normal greetings are allowed."
     )
@@ -119,10 +119,10 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         photos = await context.bot.get_user_profile_photos(target.id, limit=1)
         await message.reply_text(
-            "🔎 Basic profile report\\n"
-            f"Name: {target.full_name}\\nUser ID: {target.id}\\n"
-            f"Username: @{target.username or 'not set'}\\n"
-            f"Profile photo: {'available' if photos.total_count else 'not set'}\\n\\n"
+            "🔎 Basic profile report\n"
+            f"Name: {target.full_name}\nUser ID: {target.id}\n"
+            f"Username: @{target.username or 'not set'}\n"
+            f"Profile photo: {'available' if photos.total_count else 'not set'}\n\n"
             "Telegram Bot API does not provide ordinary users' bio text. "
             "A channel link in a bio therefore cannot be detected or auto-allowlisted."
         )
