@@ -10,8 +10,7 @@ class Decision:
     reason: str = ""
 
 
-# Explicit promotional invitations only. Generic greetings and ordinary discussion
-# are intentionally not treated as spam.
+# Clear, unsolicited promotional calls-to-action only.
 HIGH_CONFIDENCE = [
     r"\bjoin\s+my\s+(bio|channel|group)\b",
     r"\bcheck\s+my\s+bio\b",
@@ -26,13 +25,11 @@ HIGH_CONFIDENCE = [
     r"मेरे\s+चैनल\s+में\s+जुड़ो",
     r"लिंक\s+के\s+लिए\s+डीएम",
 ]
-
 AMBIGUOUS = [
     r"\bcheck\s+my\s+profile\b",
     r"\bjoin\s+my\s+channel\b",
     r"\bvisit\s+my\s+profile\b",
 ]
-
 HIGH_RE = [re.compile(p, re.IGNORECASE) for p in HIGH_CONFIDENCE]
 AMBIGUOUS_RE = [re.compile(p, re.IGNORECASE) for p in AMBIGUOUS]
 
@@ -46,13 +43,14 @@ def inspect_text(value: str) -> Decision:
     text = normalize(value)
     if not text:
         return Decision(False, False)
-
-    for pattern in HIGH_RE:
-        if pattern.search(text):
-            return Decision(True, True, "explicit promotional invitation")
-
-    for pattern in AMBIGUOUS_RE:
-        if pattern.search(text):
-            return Decision(True, False, "possible promotion; admin review")
-
+    if any(pattern.search(text) for pattern in HIGH_RE):
+        return Decision(True, True, "explicit promotional invitation")
+    if any(pattern.search(text) for pattern in AMBIGUOUS_RE):
+        return Decision(True, False, "possible promotion; admin review")
     return Decision(False, False)
+
+
+def is_flood_candidate(text: str) -> bool:
+    """Only repeated non-empty short messages are handled by the rate limiter."""
+    normalized = normalize(text)
+    return bool(normalized) and len(normalized) <= 300
