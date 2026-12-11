@@ -1,6 +1,6 @@
 # ProfileGuard
 
-A Telegram group moderation bot built with Python 3.12 and the official Telegram Bot API.
+A Telegram group moderation bot built with Python 3.12, the official Telegram Bot API, and MongoDB.
 
 ## Features
 
@@ -9,9 +9,9 @@ A Telegram group moderation bot built with Python 3.12 and the official Telegram
 - Automatic deletion and temporary mute for explicit promotional invitations.
 - Suspicious/ambiguous profile pitches, reward claims and Telegram links are flagged for admin review, not automatically muted.
 - Repeated-identical-message flood control with configurable threshold and time window.
-- SQLite persistence for strikes and per-chat allowlists.
+- MongoDB persistence for strikes and per-chat allowlists.
 - Admin commands for profile-field availability, strike inspection/reset and allowlist management.
-- Moderation audit reports, Docker deployment and persistent data volume.
+- Moderation audit reports and Docker deployment.
 
 Normal greetings are allowed. A URL by itself is not treated as spam.
 
@@ -25,7 +25,12 @@ Create a bot with @BotFather, disable privacy mode if it should read ordinary gr
 - Delete messages
 - Ban users (Telegram requires this permission to restrict/mute members)
 
-Copy .env.example to .env and set BOT_TOKEN. Never commit .env.
+Create a MongoDB database (MongoDB Atlas or your own MongoDB server), then copy .env.example to .env and set:
+- BOT_TOKEN
+- MONGO_URI
+- MONGO_DB (defaults to profileguard)
+
+For MongoDB Atlas, add your VPS IP address to the project's Network Access allowlist and create a database user. URL-encode special characters in the database password before placing it in MONGO_URI. Never commit .env.
 
 ## VPS with Docker
 
@@ -35,8 +40,6 @@ Copy .env.example to .env and set BOT_TOKEN. Never commit .env.
     nano .env
     docker compose up -d --build
     docker compose logs -f
-
-SQLite data is stored under data/; back it up.
 
 ## Run directly
 
@@ -53,11 +56,15 @@ SQLite data is stored under data/; back it up.
 - Reply with /allow or /unallow
 - Reply with /strikes or /resetstrikes
 
+Target-management commands also accept a numeric Telegram user ID, for example /allow 123456789.
+
 ## Configuration
 
 | Variable | Default | Purpose |
-|---|---:|---|
+|---|---|---|
 | BOT_TOKEN | required | BotFather token |
+| MONGO_URI | required | MongoDB connection URI |
+| MONGO_DB | profileguard | MongoDB database name |
 | MUTE_MINUTES | 60 | Temporary mute duration (1–10080) |
 | LOG_CHAT_ID | group | Optional moderation log destination |
 | FLOOD_LIMIT | 5 | Repeated identical messages threshold (3–20) |
@@ -68,4 +75,5 @@ SQLite data is stored under data/; back it up.
 - Bot must be admin in every moderated group.
 - Existing members' new messages are monitored; complete historical member scanning is not available through the Bot API.
 - Link/reward/profile signals are review-only to reduce false positives.
+- Existing SQLite data, if any, is not migrated automatically; export/import it separately before switching if you need to preserve old strikes and allowlists.
 - Verify CI and test in a private group before production use.
