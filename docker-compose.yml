@@ -1,0 +1,13 @@
+services:
+  profileguard:
+    build: .
+    container_name: profileguard
+    restart: unless-stopped
+    env_file:
+      - .env
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
