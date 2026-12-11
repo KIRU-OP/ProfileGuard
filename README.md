@@ -1,32 +1,33 @@
 # ProfileGuard
 
-A Python 3 Telegram group moderation bot designed for VPS deployment.
+A production-oriented Telegram group moderation bot built with Python 3.12 and the official Telegram Bot API.
 
-## Current features
+## Features
 
-- Polling-based Telegram Bot API integration.
-- Monitors messages from existing members and new members while the bot is running.
-- Deletes messages matching explicit English, Hindi and Hinglish promotional-invitation patterns.
-- Temporarily mutes users for high-confidence matches.
-- Sends moderation reports to the group or an optional log chat.
-- Admin-only `/scan` command reports basic Telegram Bot API profile fields.
-- Normal greetings such as `hi`, `hello` and `hey` are not spam.
+- Live monitoring of group text and captions, including messages from members who were already in the group when the bot was added.
+- Explicit promotional spam detection in English, Hindi and Devanagari phrases.
+- Automatic deletion of high-confidence promotional messages and configurable temporary mute.
+- Repeated-identical-message flood control (threshold/window configurable).
+- SQLite persistence for moderation strikes and per-chat allowlists.
+- Admin commands to inspect/reset strikes and exempt members.
+- Moderation audit reports to the group or a configured log chat.
+- Docker image, Compose deployment, non-root runtime and restart policy.
 
-## Important Telegram API limits
+Normal greetings such as hi, hello and hey are not spam. Ambiguous promotional language is not automatically muted.
 
-- The Bot API does not provide a method to enumerate every existing group member. It cannot perform a guaranteed historical bulk scan of all members.
-- The Bot API does not expose ordinary users' bio text.
-- Getting a profile photo is not the same as classifying its contents. This release does not claim to detect inappropriate imagery.
-- ProfileGuard does not automatically punish a member based on appearance, identity or an uncertain image classification.
+## Telegram API boundaries
 
-## Requirements
+The Bot API cannot enumerate every historical group member, expose ordinary users' bio text, or classify a profile photo by itself. This project does not pretend otherwise. The `/scan` command reports only fields actually available from the Bot API. DP image classification and bio checks require a separately selected, authorized analysis integration and are not enabled in this build.
 
-- Python 3.12+
-- A Telegram bot token from [@BotFather](https://t.me/BotFather)
-- Bot administrator permissions to delete messages and restrict members
-- Group privacy mode disabled through BotFather so the bot can receive ordinary group messages
+## Setup
 
-## VPS deployment with Docker
+Create a bot with @BotFather, disable privacy mode if it should read ordinary group messages, add it as an administrator, and grant only the permissions it needs:
+- Delete messages
+- Ban users (required by Telegram to restrict/mute members)
+
+Copy `.env.example` to `.env` and set `BOT_TOKEN`. Never commit `.env`.
+
+## VPS with Docker
 
 ```bash
 git clone https://github.com/KIRU-OP/ProfileGuard.git
@@ -37,9 +38,9 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Set `BOT_TOKEN` in `.env`. Never commit this file or share your token.
+SQLite data is stored under `data/` and is persisted on the host by the Compose bind mount. Back up this directory.
 
-## Run without Docker
+## Run directly
 
 ```bash
 python3.12 -m venv .venv
@@ -52,27 +53,24 @@ python bot.py
 
 ## Commands
 
-- `/start` — bot welcome/status
-- `/help` — usage help
-- `/status` — runtime moderation status
-- Reply to a member's message with `/scan` — basic profile report (admins only)
-
-## Permissions
-
-Grant the bot:
-- Delete messages
-- Ban users (Telegram uses this permission for restricting/muting members)
-
-Do not grant unnecessary permissions.
+- `/start`, `/help`, `/status`
+- Reply to a member's message with `/scan`
+- Reply with `/allow` or `/unallow` to manage the allowlist
+- Reply with `/strikes` or `/resetstrikes` to inspect/reset strikes
 
 ## Configuration
 
-| Variable | Description | Default |
-|---|---|---|
-| `BOT_TOKEN` | BotFather token | required |
-| `MUTE_MINUTES` | Temporary mute duration | `60` |
-| `LOG_CHAT_ID` | Optional moderation log chat ID | group itself |
+| Variable | Default | Purpose |
+|---|---:|---|
+| `BOT_TOKEN` | required | BotFather token |
+| `MUTE_MINUTES` | 60 | Temporary mute duration |
+| `LOG_CHAT_ID` | group | Optional moderation log destination |
+| `FLOOD_LIMIT` | 5 | Repeated identical messages before action |
+| `FLOOD_WINDOW` | 15 | Flood window in seconds |
 
-## Safety and false positives
+## Operational notes
 
-The detector intentionally uses a small list of explicit promotional phrases. Ambiguous phrases are deleted for review but do not trigger a mute. Review and tune the phrase list for your community before production use.
+- Add the bot as an admin in each group where it moderates.
+- Existing members' new messages are monitored after startup; a complete scan of old members is not available through the Bot API.
+- Review detector phrases against your community before enabling automatic moderation in a large group.
+- Use a persistent volume for `data/`; otherwise strikes and allowlists can be lost when the container is recreated.
