@@ -91,7 +91,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def resolve_target(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Resolve target from a reply or a command argument (@username/user_id)."""
+    """Resolve target from a reply or a numeric Telegram user ID."""
     message = update.effective_message
     if message and message.reply_to_message and message.reply_to_message.from_user:
         return message.reply_to_message.from_user
