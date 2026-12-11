@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import logging
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 from telegram import ChatPermissions, Update
 from telegram.constants import ChatMemberStatus
+from telegram.error import TelegramError
 from telegram.ext import (
     Application, ApplicationBuilder, CommandHandler, ContextTypes,
     MessageHandler, filters,
 )
 
-from config import BOT_TOKEN, MUTE_MINUTES, LOG_CHAT_ID
-from moderation.detector import inspect_text
+from config import BOT_TOKEN, MUTE_MINUTES, LOG_CHAT_ID, FLOOD_LIMIT, FLOOD_WINDOW
+from moderation.detector import inspect_text, is_flood_candidate
 from moderation.store import ModerationStore
 
 logging.basicConfig(
@@ -20,6 +23,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("profileguard")
 store = ModerationStore()
+recent_messages: dict[tuple[int, int], deque] = defaultdict(deque)
 
 
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
@@ -29,26 +33,44 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: 
     try:
         member = await context.bot.get_chat_member(chat.id, user_id)
         return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
-    except Exception:
+    except TelegramError:
         return False
+
+
+async def admin_required(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    if not update.effective_chat or not update.effective_user:
+        return False
+    if await is_admin(update, context, update.effective_user.id):
+        return True
+    await update.effective_message.reply_text("Only group admins can use this command.")
+    return False
+
+
+async def send_log(context, chat_id: int, text: str) -> None:
+    try:
+        await context.bot.send_message(chat_id=LOG_CHAT_ID or chat_id, text=text)
+    except TelegramError:
+        log.exception("Could not send moderation report")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "🛡 ProfileGuard is online.\n"
-        "I monitor group messages for clear promotional spam.\n\n"
-        "/help — commands\n/status — moderation status\n"
-        "Reply to a member's message with /scan for a basic profile report."
+        "/help — commands | /status — status\n"
+        "Reply to a member's message with /scan for available profile fields."
     )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "Admin commands:\n"
-        "/status — show bot status\n"
-        "/scan — reply to a user's message to inspect available public profile fields\n\n"
-        "The bot deletes high-confidence promotional spam and applies a temporary mute. "
-        "Normal greetings such as hi/hello are allowed."
+        "/status — status\n/scan — reply to a member's message\n"
+        "/allow — reply to a user to exempt them\n"
+        "/unallow — remove that exemption\n"
+        "/strikes — reply to a user to view strikes\n"
+        "/resetstrikes — reply to a user to clear strikes\n\n"
+        "The bot removes clear promotional spam and applies a temporary mute. "
+        "Normal greetings are allowed."
     )
 
 
@@ -59,8 +81,9 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         f"🛡 ProfileGuard active\nChat: {chat.title or chat.id}\n"
         f"Temporary mute: {MUTE_MINUTES} minutes\n"
-        "Message moderation: enabled\n"
-        "Bulk historical member scan: not available through the Bot API."
+        f"Flood threshold: {FLOOD_LIMIT} messages / {FLOOD_WINDOW} seconds\n"
+        "Persistent strikes and allowlist: enabled\n"
+        "Historical member enumeration and bio reading: not provided by Bot API."
     )
 
 
@@ -69,84 +92,132 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not message or not message.reply_to_message:
         await message.reply_text("Reply to a member's message with /scan.")
         return
-    if not await is_admin(update, context, update.effective_user.id):
-        await message.reply_text("Only group admins can use /scan.")
+    if not await admin_required(update, context):
         return
-
     target = message.reply_to_message.from_user
     if not target:
         await message.reply_text("User information is unavailable.")
         return
-
     try:
         photos = await context.bot.get_user_profile_photos(target.id, limit=1)
-        dp = "Photo available" if photos.total_count else "No profile photo"
         await message.reply_text(
             "🔎 Basic profile report\n"
-            f"Name: {target.full_name}\n"
-            f"User ID: {target.id}\n"
+            f"Name: {target.full_name}\nUser ID: {target.id}\n"
             f"Username: @{target.username or 'not set'}\n"
-            f"Profile photo: {dp}\n\n"
-            "Note: Bot API does not expose ordinary users' bio text, and photo availability "
-            "does not mean the image has been classified."
+            f"Profile photo: {'available' if photos.total_count else 'not set'}\n\n"
+            "The Bot API does not expose ordinary users' bio text. Photo availability "
+            "does not classify the image."
         )
-    except Exception as exc:
-        log.exception("Profile scan failed")
-        await message.reply_text(f"Could not fetch profile data: {exc}")
+    except TelegramError as exc:
+        await message.reply_text(f"Profile lookup failed: {exc}")
+
+
+async def allow_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await admin_required(update, context):
+        return
+    reply = update.effective_message.reply_to_message
+    if not reply or not reply.from_user:
+        await update.effective_message.reply_text("Reply to the member's message with /allow.")
+        return
+    store.allow(update.effective_chat.id, reply.from_user.id, update.effective_user.id)
+    await update.effective_message.reply_text(f"✅ {reply.from_user.full_name} added to the allowlist.")
+
+
+async def unallow_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await admin_required(update, context):
+        return
+    reply = update.effective_message.reply_to_message
+    if not reply or not reply.from_user:
+        await update.effective_message.reply_text("Reply to the member's message with /unallow.")
+        return
+    store.unallow(update.effective_chat.id, reply.from_user.id)
+    await update.effective_message.reply_text("Allowlist exemption removed.")
+
+
+async def strikes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await admin_required(update, context):
+        return
+    reply = update.effective_message.reply_to_message
+    if not reply or not reply.from_user:
+        await update.effective_message.reply_text("Reply to a member's message with /strikes.")
+        return
+    count = store.strikes(update.effective_chat.id, reply.from_user.id)
+    await update.effective_message.reply_text(f"⚠️ {reply.from_user.full_name}: {count} strike(s).")
+
+
+async def reset_strikes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await admin_required(update, context):
+        return
+    reply = update.effective_message.reply_to_message
+    if not reply or not reply.from_user:
+        await update.effective_message.reply_text("Reply to a member's message with /resetstrikes.")
+        return
+    store.reset_strikes(update.effective_chat.id, reply.from_user.id)
+    await update.effective_message.reply_text("✅ Strike history reset.")
 
 
 async def moderate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or not user or user.is_bot:
         return
-    if await is_admin(update, context, user.id):
+    if await is_admin(update, context, user.id) or store.is_allowed(chat.id, user.id):
         return
 
     content = message.text or message.caption or ""
     decision = inspect_text(content)
-    if not decision.flagged:
+    reason = decision.reason
+    should_mute = decision.should_mute
+
+    # Repeated-message flood control; one ordinary message is never enough to mute.
+    if not decision.flagged and is_flood_candidate(content):
+        key = (chat.id, user.id)
+        now = monotonic()
+        queue = recent_messages[key]
+        while queue and now - queue[0][0] > FLOOD_WINDOW:
+            queue.popleft()
+        normalized = " ".join(content.casefold().split())
+        if normalized:
+            queue.append((now, normalized))
+        repeated = sum(1 for _, value in queue if value == normalized)
+        if repeated >= FLOOD_LIMIT:
+            decision_reason = "repeated identical messages (flood)"
+            reason = decision_reason
+            should_mute = True
+        else:
+            return
+    elif not decision.flagged:
         return
 
     try:
         await message.delete()
-    except Exception:
-        log.warning("Could not delete message in chat %s", chat.id, exc_info=True)
+    except TelegramError:
+        log.warning("Could not delete message chat=%s", chat.id, exc_info=True)
         return
 
-    # A single explicit high-confidence promotion is muted; ambiguous signals are logged only.
-    if decision.should_mute:
-        until = datetime.now(timezone.utc) + timedelta(minutes=MUTE_MINUTES)
+    strike_count = store.add_strike(chat.id, user.id, reason or "spam")
+    action = "message deleted"
+    if should_mute:
         try:
+            until = datetime.now(timezone.utc) + timedelta(minutes=MUTE_MINUTES)
             await context.bot.restrict_chat_member(
                 chat_id=chat.id,
                 user_id=user.id,
-                permissions=ChatPermissions.no_permissions(),
+                permissions=ChatPermissions(can_send_messages=False),
                 until_date=until,
             )
-            action = f"message deleted; member muted for {MUTE_MINUTES} minutes"
-        except Exception:
-            log.exception("Mute failed for user %s", user.id)
-            action = "message deleted; mute failed (check bot permissions)"
+            action += f"; muted for {MUTE_MINUTES} minutes"
+        except TelegramError:
+            log.exception("Mute failed for user=%s", user.id)
+            action += "; mute failed (check bot permissions)"
     else:
-        action = "message deleted; admin review recommended"
+        action += "; admin review recommended"
 
-    report = (
+    await send_log(
+        context, chat.id,
         "🛡 ProfileGuard moderation\n"
         f"User: {user.full_name} (ID: {user.id})\n"
-        f"Reason: {decision.reason}\n"
-        f"Action: {action}"
+        f"Reason: {reason}\nStrikes: {strike_count}\nAction: {action}",
     )
-    log.info("Moderation: chat=%s user=%s reason=%s action=%s",
-             chat.id, user.id, decision.reason, action)
-    try:
-        await context.bot.send_message(
-            chat_id=LOG_CHAT_ID if LOG_CHAT_ID else chat.id,
-            text=report,
-        )
-    except Exception:
-        log.exception("Could not send moderation report")
 
 
 async def new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -155,32 +226,25 @@ async def new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     for member in message.new_chat_members:
         if not member.is_bot:
-            log.info("New member joined chat=%s user=%s", update.effective_chat.id, member.id)
-
-
-async def post_init(application: Application) -> None:
-    log.info("ProfileGuard started")
+            log.info("New member chat=%s user=%s", update.effective_chat.id, member.id)
 
 
 def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN is missing. Configure your .env file.")
-    application = (
-        ApplicationBuilder()
-        .token(BOT_TOKEN)
-        .post_init(post_init)
-        .build()
-    )
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("status", status))
-    application.add_handler(CommandHandler("scan", scan))
-    application.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, new_members))
-    application.add_handler(
-        MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, moderate)
-    )
-    log.info("Starting polling")
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    app: Application = ApplicationBuilder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("scan", scan))
+    app.add_handler(CommandHandler("allow", allow_user))
+    app.add_handler(CommandHandler("unallow", unallow_user))
+    app.add_handler(CommandHandler("strikes", strikes))
+    app.add_handler(CommandHandler("resetstrikes", reset_strikes))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, new_members))
+    app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, moderate))
+    log.info("ProfileGuard starting")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
