@@ -6,8 +6,6 @@ services:
     env_file:
       - .env
     init: true
-    volumes:
-      - ./data:/app/data
     logging:
       driver: json-file
       options:
