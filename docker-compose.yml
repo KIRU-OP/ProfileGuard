@@ -25,7 +25,7 @@ services:
     env_file:
       - .env
     environment:
-      MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017/}
+      MONGO_URI: mongodb://mongodb:27017/
     depends_on:
       mongodb:
         condition: service_healthy
