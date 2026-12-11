@@ -1,86 +1,90 @@
-"""Small persistent SQLite store for strikes and per-chat allowlists."""
+"""MongoDB-backed persistence for strikes and per-chat allowlists."""
 
-import sqlite3
-import threading
-from pathlib import Path
+from threading import RLock
 
-DB_PATH = Path("data/profileguard.sqlite3")
+from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import PyMongoError
+
+from config import MONGO_DB, MONGO_URI
 
 
 class ModerationStore:
-    def __init__(self, path: Path = DB_PATH):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = path
-        self.lock = threading.RLock()
-        with self._connect() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS strikes (
-                    chat_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    count INTEGER NOT NULL DEFAULT 0,
-                    last_reason TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (chat_id, user_id)
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS allowlist (
-                    chat_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    added_by INTEGER NOT NULL,
-                    PRIMARY KEY (chat_id, user_id)
-                )
-            """)
-
-    def _connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA foreign_keys=ON")
-        return db
-
-    def add_strike(self, chat_id: int, user_id: int, reason: str) -> int:
-        with self.lock, self._connect() as db:
-            db.execute("""
-                INSERT INTO strikes(chat_id,user_id,count,last_reason)
-                VALUES(?,?,1,?)
-                ON CONFLICT(chat_id,user_id) DO UPDATE SET
-                    count=count+1,last_reason=excluded.last_reason,
-                    updated_at=CURRENT_TIMESTAMP
-            """, (chat_id, user_id, reason[:250]))
-            row = db.execute(
-                "SELECT count FROM strikes WHERE chat_id=? AND user_id=?",
-                (chat_id, user_id),
-            ).fetchone()
-            return int(row[0])
-
-    def strikes(self, chat_id: int, user_id: int) -> int:
-        with self._connect() as db:
-            row = db.execute(
-                "SELECT count FROM strikes WHERE chat_id=? AND user_id=?",
-                (chat_id, user_id),
-            ).fetchone()
-            return int(row[0]) if row else 0
-
-    def reset_strikes(self, chat_id: int, user_id: int) -> None:
-        with self.lock, self._connect() as db:
-            db.execute("DELETE FROM strikes WHERE chat_id=? AND user_id=?",
-                       (chat_id, user_id))
-
-    def allow(self, chat_id: int, user_id: int, added_by: int) -> None:
-        with self.lock, self._connect() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO allowlist(chat_id,user_id,added_by) VALUES(?,?,?)",
-                (chat_id, user_id, added_by),
+    def __init__(self):
+        if not MONGO_URI:
+            raise RuntimeError(
+                "MONGO_URI is missing. Configure MongoDB in your .env file."
             )
 
+        self.lock = RLock()
+        try:
+            self.client = MongoClient(
+                MONGO_URI,
+                serverSelectionTimeoutMS=10000,
+                connectTimeoutMS=10000,
+                appname="ProfileGuard",
+            )
+            self.client.admin.command("ping")
+            database = self.client[MONGO_DB]
+            self.strike_collection = database["strikes"]
+            self.allowlist_collection = database["allowlist"]
+            self.strike_collection.create_index(
+                [("chat_id", 1), ("user_id", 1)], unique=True
+            )
+            self.allowlist_collection.create_index(
+                [("chat_id", 1), ("user_id", 1)], unique=True
+            )
+        except PyMongoError as exc:
+            raise RuntimeError(
+                "Could not connect to MongoDB. Check MONGO_URI, network access, "
+                "and database credentials."
+            ) from exc
+
+    def add_strike(self, chat_id: int, user_id: int, reason: str) -> int:
+        with self.lock:
+            document = self.strike_collection.find_one_and_update(
+                {"chat_id": chat_id, "user_id": user_id},
+                {
+                    "$inc": {"count": 1},
+                    "$set": {"last_reason": reason[:250]},
+                    "$setOnInsert": {
+                        "chat_id": chat_id,
+                        "user_id": user_id,
+                    },
+                },
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+            )
+            return int(document["count"])
+
+    def strikes(self, chat_id: int, user_id: int) -> int:
+        document = self.strike_collection.find_one(
+            {"chat_id": chat_id, "user_id": user_id},
+            {"count": 1},
+        )
+        return int(document["count"]) if document else 0
+
+    def reset_strikes(self, chat_id: int, user_id: int) -> None:
+        self.strike_collection.delete_one(
+            {"chat_id": chat_id, "user_id": user_id}
+        )
+
+    def allow(self, chat_id: int, user_id: int, added_by: int) -> None:
+        self.allowlist_collection.update_one(
+            {"chat_id": chat_id, "user_id": user_id},
+            {"$set": {"added_by": added_by}},
+            upsert=True,
+        )
+
     def unallow(self, chat_id: int, user_id: int) -> None:
-        with self.lock, self._connect() as db:
-            db.execute("DELETE FROM allowlist WHERE chat_id=? AND user_id=?",
-                       (chat_id, user_id))
+        self.allowlist_collection.delete_one(
+            {"chat_id": chat_id, "user_id": user_id}
+        )
 
     def is_allowed(self, chat_id: int, user_id: int) -> bool:
-        with self._connect() as db:
-            return db.execute(
-                "SELECT 1 FROM allowlist WHERE chat_id=? AND user_id=?",
-                (chat_id, user_id),
-            ).fetchone() is not None
+        return self.allowlist_collection.find_one(
+            {"chat_id": chat_id, "user_id": user_id},
+            {"_id": 1},
+        ) is not None
+
+    def close(self) -> None:
+        self.client.close()
